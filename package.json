@@ -37,7 +37,7 @@
 		"wrangler": "^4.85.0"
 	},
 	"dependencies": {
-		"@bashco/mcp-toolkit": "^1.1.0",
+		"@bashco/mcp-toolkit": "^1.3.0",
 		"hono": "^4.12.31",
 		"zod": "^4.3.6"
 	},

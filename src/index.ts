@@ -87,6 +87,9 @@ const oauth = createOAuthServer<Env>({
 	allowedRedirectHosts: ALLOWED_REDIRECT_HOSTS,
 	// https for cloud clients (claude.ai); http for loopback (127.0.0.1) per RFC 8252.
 	allowedRedirectSchemes: new Set(["https:", "http:"]),
+	// Clients renew their own logins: 1 hour access tokens, and a refresh token
+	// lasting 90 days from last use.
+	refreshTokens: {},
 	rateLimiters: {
 		approve: createRateLimit<Env>({
 			binding: (env) => env.RATE_LIMIT_APPROVE,

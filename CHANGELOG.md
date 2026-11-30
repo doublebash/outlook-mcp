@@ -13,6 +13,20 @@ together, commits, and tags. Add to Unreleased as you go.
 
 ## Unreleased
 
+### Changed
+
+Automatic login renewal, using `@bashco/mcp-toolkit` 1.3.0.
+
+- Access tokens now last 1 hour (previously 30 days). Clients that support the
+  OAuth `refresh_token` grant renew them without asking for the approval code
+  again.
+- A login lasts 90 days from last use: each renewal restarts the 90 days.
+- Existing logins cannot renew, so sign in once more. Until then they keep
+  working until they expire.
+- Clients without renewal support must sign in every hour.
+- The Microsoft connection is unaffected: `/oauth/start` does not need to be
+  repeated.
+
 ## 2.8.0 — 2026-09-28
 
 ### Added
