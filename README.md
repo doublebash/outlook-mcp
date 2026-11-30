@@ -59,10 +59,10 @@ Two layers:
 
 This covers the first layer, between a Claude client and your worker.
 
-- **Access token:** lasts 1 hour. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the approval code again.
+- **Access token:** lasts 8 hours. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the approval code again.
 - **Refresh token:** lasts 90 days from last use. Each renewal issues a new one and restarts the 90 days.
 
-A client that supports renewal needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every hour.
+A client that supports renewal needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every 8 hours.
 
 Logins created before automatic renewal was added cannot renew. Each needs one new sign-in; until then it keeps working until it expires, up to 30 days from sign-in.
 

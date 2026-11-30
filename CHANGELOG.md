@@ -11,6 +11,14 @@ Releases are cut with `npm run release <version>`, which turns the **Unreleased*
 section below into a dated heading, bumps `package.json` and `SERVER_VERSION`
 together, commits, and tags. Add to Unreleased as you go.
 
+## Unreleased
+
+### Changed
+
+- Access tokens now last 8 hours (previously 1 hour), so clients renew less
+  often and the server makes fewer KV writes. Existing renewable logins do not
+  need a new sign-in: they get the longer lifetime at their next renewal.
+
 ## 2.9.0 — 2026-11-30
 
 ### Changed
