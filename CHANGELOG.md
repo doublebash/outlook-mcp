@@ -18,6 +18,14 @@ together, commits, and tags. Add to Unreleased as you go.
 - Access tokens now last 8 hours (previously 1 hour), so clients renew less
   often and the server makes fewer KV writes. Existing renewable logins do not
   need a new sign-in: they get the longer lifetime at their next renewal.
+- Update `@bashco/mcp-toolkit` to 1.4.1. Stored Microsoft tokens are kept when
+  they can't be decrypted, so restoring the previous approval code brings the
+  connection back.
+
+### Fixed
+
+- A timeout or unusable reply while renewing the Microsoft sign-in is reported as
+  temporary, instead of as a changed approval code.
 
 ## 2.9.0 — 2026-11-30
 

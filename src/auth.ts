@@ -9,14 +9,14 @@ const ENCRYPTION_NAMESPACE = "outlook-mcp-v2";
 // time".
 //
 // Why it exists: the toolkit's store treats an undecryptable blob as absent.
-// `getTokens()` catches the decrypt error, DELETES the KV entry, and returns
-// null, so `getValidAccessToken()` then fails with the same "not authenticated"
-// as a mailbox that was never connected — and the ciphertext is gone before
-// anyone can diagnose it. That is the silent-failure shape that hid the
+// `getTokens()` catches the decrypt error and returns null, so
+// `getValidAccessToken()` then fails with the same "not authenticated" as a
+// mailbox that was never connected. (Before toolkit 1.4.1 it also deleted the
+// ciphertext.) That is the silent-failure shape that hid the
 // bashco-dashboard Xero break for weeks.
 //
-// The marker survives that deletion, so a failure can be attributed: marker
-// present + tokens gone means the stored tokens stopped decrypting (rotated
+// The marker lets a failure be attributed: marker present + no readable tokens
+// means the stored tokens stopped decrypting (rotated
 // MCP_APPROVAL_CODE, or upstream crypto drift), not "never connected".
 const CONNECTION_MARKER_KEY = "oauth_tokens:connected";
 
@@ -124,16 +124,22 @@ export async function getValidAccessToken(env: Env): Promise<string> {
 			);
 		}
 
+		// Any other renewal failure (Microsoft unreachable, timed out, or sent an
+		// unusable reply). The tokens are fine, so don't send anyone to reconnect.
+		if (internal.startsWith("token refresh:")) {
+			throw new Error("Outlook could not renew its Microsoft sign-in. Retry shortly.");
+		}
+
 		// No tokens. Distinguish "never connected" from "tokens stopped
-		// decrypting and were discarded" — identical to the caller otherwise,
-		// but they need completely different fixes.
+		// decrypting" — identical to the caller otherwise, but they need
+		// completely different fixes.
 		const marker = await readConnectionMarker(env);
 		if (marker) {
 			throw new Error(
 				`Outlook was connected on ${marker.connected_at} (namespace ${marker.namespace}) ` +
-					"but the stored tokens could no longer be decrypted and have been discarded. " +
+					"but the stored tokens could no longer be decrypted. " +
 					"This means MCP_APPROVAL_CODE changed, or the at-rest encryption changed underneath it. " +
-					"Visit /oauth/start to reconnect Outlook.",
+					"Restore the previous code, or visit /oauth/start to reconnect Outlook.",
 			);
 		}
 

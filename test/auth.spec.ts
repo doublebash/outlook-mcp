@@ -78,7 +78,7 @@ describe("getValidAccessToken — failure attribution", () => {
 			MARKER_KEY,
 			JSON.stringify({ connected_at: "2026-07-01T00:00:00.000Z", namespace: "outlook-mcp-v2" }),
 		);
-		// The toolkit swallows a decrypt error, deletes the ciphertext, and
+		// The toolkit swallows a decrypt error, keeps the ciphertext, and
 		// surfaces it as plain "not authenticated" — identical to never having
 		// connected. The marker is what tells them apart.
 		storeMock.getValidAccessToken.mockRejectedValue(new Error("upstream not authenticated"));
@@ -88,6 +88,21 @@ describe("getValidAccessToken — failure attribution", () => {
 		);
 		await expect(getValidAccessToken(env)).rejects.toThrow(/MCP_APPROVAL_CODE changed/);
 		await expect(getValidAccessToken(env)).rejects.toThrow(/2026-07-01/);
+		// Since toolkit 1.4.1 the tokens are kept, so the old code brings them back.
+		await expect(getValidAccessToken(env)).rejects.toThrow(/Restore the previous code/);
+		await expect(getValidAccessToken(env)).rejects.not.toThrow(/discarded/);
+	});
+
+	it.each([
+		"token refresh: The operation was aborted due to timeout",
+		"token refresh: missing access_token",
+	])("reports a failed renewal as transient, not as a decryption failure (%s)", async (cause) => {
+		const { env, kv } = makeEnv();
+		kv.set(MARKER_KEY, JSON.stringify({ connected_at: "x", namespace: "outlook-mcp-v2" }));
+		storeMock.getValidAccessToken.mockRejectedValue(new Error(cause));
+
+		await expect(getValidAccessToken(env)).rejects.toThrow(/Retry shortly/);
+		await expect(getValidAccessToken(env)).rejects.not.toThrow(/decrypted/);
 	});
 
 	it("surfaces the HTTP status when Microsoft rejects the refresh", async () => {
