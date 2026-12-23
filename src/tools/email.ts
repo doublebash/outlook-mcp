@@ -2,6 +2,7 @@ import { ToolError, defineTools } from "@bashco/mcp-toolkit";
 import { z } from "zod";
 import { PR_DEFERRED_SEND_TIME } from "../calendar-helpers.js";
 import {
+	type GraphAttachment,
 	buildMessageBody,
 	buildRecipients,
 	resolveAndValidateAttachments,
@@ -22,6 +23,7 @@ import {
 	BODY_TYPE_DESC,
 	attachmentSchema,
 	auditLog,
+	encodeId,
 	escapeOdataString,
 	summariseAttachmentSources,
 } from "./_shared.js";
@@ -138,7 +140,7 @@ async function composeThreadBody(
 
 	let generated = "";
 	try {
-		const raw = (await graphGet(env, `/me/messages/${draftId}`, { $select: "body" })) as {
+		const raw = (await graphGet(env, `/me/messages/${encodeId(draftId)}`, { $select: "body" })) as {
 			body?: { content?: string } | null;
 		};
 		generated = raw.body?.content ?? "";
@@ -170,14 +172,64 @@ async function composeThreadBody(
 	return { contentType: "HTML", content: `${top}<br><br>${generated}` };
 }
 
+// Takes attachments that are already resolved and validated. Resolve them BEFORE
+// creating or changing a draft, so a bad attachment fails with nothing touched.
+// Returns the ids Graph gave the new attachments.
 async function uploadAttachmentsToDraft(
 	env: Env,
 	draftId: string,
-	attachmentsRaw: unknown,
-): Promise<void> {
-	const attachments = await resolveAndValidateAttachments(env, attachmentsRaw);
+	attachments: GraphAttachment[],
+	uploaded: string[] = [],
+): Promise<string[]> {
 	for (const att of attachments) {
-		await graphPost(env, `/me/messages/${draftId}/attachments`, att);
+		const created = (await graphPost(
+			env,
+			`/me/messages/${encodeId(draftId)}/attachments`,
+			att,
+		)) as { id?: string } | undefined;
+		if (created?.id) uploaded.push(created.id);
+	}
+	return uploaded;
+}
+
+// Finish preparing a draft this call created. If that fails the caller never
+// learns the draft's id, so remove it rather than leave a stray in Drafts.
+// Don't wrap the send itself: a failed send can have an unknown outcome.
+async function prepareOrDiscardDraft(
+	env: Env,
+	draftId: string,
+	prepare: () => Promise<unknown>,
+): Promise<void> {
+	try {
+		await prepare();
+	} catch (e) {
+		await graphDelete(env, `/me/messages/${encodeId(draftId)}`).catch(() => undefined);
+		throw e;
+	}
+}
+
+// Swap a draft's attachments. New ones go up first and the old ones are removed
+// only once all of them are there, so a failed upload can't leave it with none.
+async function replaceAttachments(
+	env: Env,
+	draftId: string,
+	attachments: GraphAttachment[],
+): Promise<void> {
+	const base = `/me/messages/${encodeId(draftId)}/attachments`;
+	const existing = (await graphGet(env, base, { $select: "id" })) as {
+		value: Array<{ id: string }>;
+	};
+	const uploaded: string[] = [];
+	try {
+		await uploadAttachmentsToDraft(env, draftId, attachments, uploaded);
+	} catch (e) {
+		for (const id of uploaded) {
+			await graphDelete(env, `${base}/${encodeId(id)}`).catch(() => undefined);
+		}
+		throw e;
+	}
+	for (const a of existing.value) {
+		await graphDelete(env, `${base}/${encodeId(a.id)}`);
 	}
 }
 
@@ -212,7 +264,7 @@ async function listEmailsImpl(
 }
 
 async function readEmailImpl(env: Env, args: { id: string }): Promise<unknown> {
-	const data = await graphGet(env, `/me/messages/${args.id}`, {
+	const data = await graphGet(env, `/me/messages/${encodeId(args.id)}`, {
 		$select:
 			"id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments,isDraft",
 	});
@@ -250,11 +302,14 @@ async function sendEmailImpl(
 		return withNotes({ success: true, message: "Email sent." }, notes);
 	}
 
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
 	const draft = (await graphPost(env, "/me/messages", buildMessageObject(args, env, notes))) as {
 		id: string;
 	};
-	await uploadAttachmentsToDraft(env, draft.id, args.attachments);
-	await graphPost(env, `/me/messages/${draft.id}/send`);
+	await prepareOrDiscardDraft(env, draft.id, () =>
+		uploadAttachmentsToDraft(env, draft.id, attachments),
+	);
+	await graphPost(env, `/me/messages/${encodeId(draft.id)}/send`);
 	auditLog("email_sent", {
 		to: args.to,
 		subject: args.subject,
@@ -339,15 +394,16 @@ async function replyToEmailImpl(
 ): Promise<unknown> {
 	const action = args.reply_all ? "createReplyAll" : "createReply";
 	const notes: string[] = [];
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
 
 	// Fetch the original sender/recipients and the mailbox owner alongside
 	// creating the reply draft, so we can fix the reply-to-self bounce below.
 	const [original, owner, draft] = await Promise.all([
-		graphGet(env, `/me/messages/${args.id}`, {
+		graphGet(env, `/me/messages/${encodeId(args.id)}`, {
 			$select: "from,toRecipients,ccRecipients",
 		}) as Promise<GraphReplyOriginal>,
 		getMailboxOwnerAddress(env),
-		graphPost(env, `/me/messages/${args.id}/${action}`) as Promise<{ id: string }>,
+		graphPost(env, `/me/messages/${encodeId(args.id)}/${action}`) as Promise<{ id: string }>,
 	]);
 
 	const updates: Record<string, unknown> = {};
@@ -362,7 +418,7 @@ async function replyToEmailImpl(
 			// Replying to your own message that had no other recipient. Refuse
 			// rather than silently emailing yourself; clean up the orphan draft.
 			try {
-				await graphDelete(env, `/me/messages/${draft.id}`);
+				await graphDelete(env, `/me/messages/${encodeId(draft.id)}`);
 			} catch {
 				/* leave the orphan draft if cleanup fails */
 			}
@@ -374,13 +430,12 @@ async function replyToEmailImpl(
 		updates.ccRecipients = override.ccRecipients;
 	}
 
-	await graphPatch(env, `/me/messages/${draft.id}`, updates);
+	await prepareOrDiscardDraft(env, draft.id, async () => {
+		await graphPatch(env, `/me/messages/${encodeId(draft.id)}`, updates);
+		await uploadAttachmentsToDraft(env, draft.id, attachments);
+	});
 
-	if (args.attachments && args.attachments.length > 0) {
-		await uploadAttachmentsToDraft(env, draft.id, args.attachments);
-	}
-
-	await graphPost(env, `/me/messages/${draft.id}/send`);
+	await graphPost(env, `/me/messages/${encodeId(draft.id)}/send`);
 	auditLog("reply_sent", {
 		in_reply_to: args.id,
 		reply_all: !!args.reply_all,
@@ -406,7 +461,8 @@ async function forwardEmailImpl(
 	},
 ): Promise<unknown> {
 	const notes: string[] = [];
-	const draft = (await graphPost(env, `/me/messages/${args.id}/createForward`)) as {
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
+	const draft = (await graphPost(env, `/me/messages/${encodeId(args.id)}/createForward`)) as {
 		id: string;
 	};
 
@@ -420,13 +476,12 @@ async function forwardEmailImpl(
 
 	const composed = await composeThreadBody(env, draft.id, args, notes);
 	if (composed) updates.body = composed;
-	await graphPatch(env, `/me/messages/${draft.id}`, updates);
+	await prepareOrDiscardDraft(env, draft.id, async () => {
+		await graphPatch(env, `/me/messages/${encodeId(draft.id)}`, updates);
+		await uploadAttachmentsToDraft(env, draft.id, attachments);
+	});
 
-	if (args.attachments && args.attachments.length > 0) {
-		await uploadAttachmentsToDraft(env, draft.id, args.attachments);
-	}
-
-	await graphPost(env, `/me/messages/${draft.id}/send`);
+	await graphPost(env, `/me/messages/${encodeId(draft.id)}/send`);
 	auditLog("email_forwarded", {
 		forwarded_from: args.id,
 		to: args.to,
@@ -482,7 +537,7 @@ async function finaliseThreadDraft(
 	let patchError: string | null = null;
 	if (Object.keys(updates).length > 0) {
 		try {
-			await graphPatch(env, `/me/messages/${draftId}`, updates);
+			await graphPatch(env, `/me/messages/${encodeId(draftId)}`, updates);
 		} catch (e) {
 			patchError = e instanceof Error ? e.message : String(e);
 		}
@@ -496,7 +551,7 @@ async function finaliseThreadDraft(
 
 	let meta: Record<string, unknown>;
 	try {
-		const raw = await graphGet(env, `/me/messages/${draftId}`, {
+		const raw = await graphGet(env, `/me/messages/${encodeId(draftId)}`, {
 			$select: DRAFT_META_SELECT,
 		});
 		meta = sanitizeDraftMessage(raw) as unknown as Record<string, unknown>;
@@ -533,7 +588,7 @@ export async function createReplyDraftImpl(
 
 	let draft: { id: string };
 	try {
-		draft = (await graphPost(env, `/me/messages/${args.id}/${action}`)) as {
+		draft = (await graphPost(env, `/me/messages/${encodeId(args.id)}/${action}`)) as {
 			id: string;
 		};
 	} catch (e) {
@@ -544,7 +599,7 @@ export async function createReplyDraftImpl(
 	// so replying to your OWN sent message bounces back to yourself. Recompute
 	// recipients exactly as reply_to_email does.
 	const [original, owner] = await Promise.all([
-		graphGet(env, `/me/messages/${args.id}`, {
+		graphGet(env, `/me/messages/${encodeId(args.id)}`, {
 			$select: "from,toRecipients,ccRecipients",
 		}) as Promise<GraphReplyOriginal>,
 		getMailboxOwnerAddress(env),
@@ -562,7 +617,7 @@ export async function createReplyDraftImpl(
 			// Replying to your own message that had no other recipient. Refuse
 			// rather than drafting a mail to yourself; clean up the orphan draft.
 			try {
-				await graphDelete(env, `/me/messages/${draft.id}`);
+				await graphDelete(env, `/me/messages/${encodeId(draft.id)}`);
 			} catch {
 				/* leave the orphan draft if cleanup fails */
 			}
@@ -601,7 +656,7 @@ export async function createForwardDraftImpl(
 	const notes: string[] = [];
 	let draft: { id: string };
 	try {
-		draft = (await graphPost(env, `/me/messages/${args.id}/createForward`)) as {
+		draft = (await graphPost(env, `/me/messages/${encodeId(args.id)}/createForward`)) as {
 			id: string;
 		};
 	} catch (e) {
@@ -626,7 +681,7 @@ export async function createForwardDraftImpl(
 }
 
 async function deleteEmailImpl(env: Env, args: { id: string }): Promise<unknown> {
-	await graphDelete(env, `/me/messages/${args.id}`);
+	await graphDelete(env, `/me/messages/${encodeId(args.id)}`);
 	return { success: true, message: "Email deleted." };
 }
 
@@ -634,7 +689,7 @@ async function moveEmailImpl(
 	env: Env,
 	args: { id: string; destination_folder: string },
 ): Promise<unknown> {
-	const data = (await graphPost(env, `/me/messages/${args.id}/move`, {
+	const data = (await graphPost(env, `/me/messages/${encodeId(args.id)}/move`, {
 		destinationId: args.destination_folder,
 	})) as { id: string };
 	return { success: true, message: "Email moved.", new_id: data.id };
@@ -658,14 +713,15 @@ export async function createDraftImpl(
 	// body — so create time is the only point the signature can be added, and it
 	// means the user sees the signed body while reviewing.
 	const notes: string[] = [];
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
 	const draft = (await graphPost(env, "/me/messages", buildMessageObject(args, env, notes))) as {
 		id: string;
 		webLink?: string;
 	};
 
-	if (args.attachments && args.attachments.length > 0) {
-		await uploadAttachmentsToDraft(env, draft.id, args.attachments);
-	}
+	await prepareOrDiscardDraft(env, draft.id, () =>
+		uploadAttachmentsToDraft(env, draft.id, attachments),
+	);
 
 	auditLog("draft_created", {
 		draft_id: draft.id,
@@ -715,23 +771,16 @@ export async function updateDraftImpl(
 	const updates = buildMessageObject(args, signBody ? env : undefined, notes);
 	let didChange = false;
 
+	// Before any write, so a rejected attachment leaves the draft as it was.
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
+
 	if (Object.keys(updates).length > 0) {
-		await graphPatch(env, `/me/messages/${args.id}`, updates);
+		await graphPatch(env, `/me/messages/${encodeId(args.id)}`, updates);
 		didChange = true;
 	}
 
 	if (args.attachments !== undefined) {
-		const existing = (await graphGet(
-			env,
-			`/me/messages/${args.id}/attachments`,
-			{ $select: "id" },
-		)) as { value: Array<{ id: string }> };
-		for (const a of existing.value) {
-			await graphDelete(env, `/me/messages/${args.id}/attachments/${a.id}`);
-		}
-		if (args.attachments.length > 0) {
-			await uploadAttachmentsToDraft(env, args.id, args.attachments);
-		}
+		await replaceAttachments(env, args.id, attachments);
 		didChange = true;
 	}
 
@@ -751,7 +800,7 @@ export async function updateDraftImpl(
 }
 
 async function sendDraftImpl(env: Env, args: { id: string }): Promise<unknown> {
-	await graphPost(env, `/me/messages/${args.id}/send`);
+	await graphPost(env, `/me/messages/${encodeId(args.id)}/send`);
 	auditLog("draft_sent", { draft_id: args.id });
 	return { success: true, message: "Draft sent." };
 }
@@ -784,13 +833,14 @@ async function scheduleSendImpl(
 		{ id: PR_DEFERRED_SEND_TIME, value: sendAtDate.toISOString() },
 	];
 
+	const attachments = await resolveAndValidateAttachments(env, args.attachments);
 	const draft = (await graphPost(env, "/me/messages", message)) as { id: string };
 
-	if (args.attachments && args.attachments.length > 0) {
-		await uploadAttachmentsToDraft(env, draft.id, args.attachments);
-	}
+	await prepareOrDiscardDraft(env, draft.id, () =>
+		uploadAttachmentsToDraft(env, draft.id, attachments),
+	);
 
-	await graphPost(env, `/me/messages/${draft.id}/send`);
+	await graphPost(env, `/me/messages/${encodeId(draft.id)}/send`);
 	auditLog("scheduled_send", {
 		draft_id: draft.id,
 		send_at: sendAtDate.toISOString(),
@@ -927,7 +977,7 @@ async function collectConversationMessages(
 async function resolveConversationIdFromMessage(env: Env, messageId: string): Promise<string> {
 	let msg: { conversationId?: string } | null;
 	try {
-		msg = (await graphGet(env, `/me/messages/${messageId}`, {
+		msg = (await graphGet(env, `/me/messages/${encodeId(messageId)}`, {
 			$select: "conversationId",
 		})) as { conversationId?: string } | null;
 	} catch (e) {

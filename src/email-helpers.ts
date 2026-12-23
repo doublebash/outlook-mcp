@@ -4,6 +4,7 @@
 
 import { ToolError } from "@bashco/mcp-toolkit";
 import { graphRequestRaw } from "./graph.js";
+import { encodeOneDrivePath } from "./tools/_shared.js";
 import type { Env } from "./types.js";
 
 // ── Limits ─────────────────────────────────────────────────────────────────────
@@ -175,7 +176,7 @@ export interface AttachmentInput {
 	content_id?: string;
 }
 
-interface GraphAttachment {
+export interface GraphAttachment {
 	"@odata.type": string;
 	name: string;
 	contentBytes: string;
@@ -496,8 +497,10 @@ async function fetchAsBase64FromOneDrive(
 	env: Env,
 	path: string,
 ): Promise<{ content_base64: string; content_type: string }> {
-	const clean = path.replace(/^\/+/, "");
-	const response = await graphRequestRaw(env, `/me/drive/root:/${encodeURI(clean)}:/content`);
+	const response = await graphRequestRaw(
+		env,
+		`/me/drive/root:/${encodeOneDrivePath(path)}:/content`,
+	);
 	const contentType = (response.headers.get("content-type") ?? "application/octet-stream")
 		.split(";")[0]!
 		.trim();

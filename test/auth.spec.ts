@@ -12,10 +12,12 @@ const storeMock = {
 	clearTokens: vi.fn(),
 };
 
-vi.mock("@bashco/mcp-toolkit", () => ({
+vi.mock("@bashco/mcp-toolkit", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@bashco/mcp-toolkit")>()),
 	createProxiedOAuthStore: () => storeMock,
 }));
 
+import { ToolError } from "@bashco/mcp-toolkit";
 import { getValidAccessToken, saveTokens, clearTokens } from "../src/auth.js";
 
 const MARKER_KEY = "oauth_tokens:connected";
@@ -63,6 +65,20 @@ describe("getValidAccessToken — failure attribution", () => {
 		// getValidAccessToken runs on every Graph call (graphFetch), so the
 		// diagnostic marker must only be read when something has already failed.
 		expect((env as never as ReturnType<typeof makeEnv>["env"]).OAUTH_KV.get).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["upstream not authenticated", 401],
+		["token refresh failed: 400", 401],
+		["could not acquire lock", 503],
+		["token refresh: timed out", 503],
+	])("throws a ToolError so the user sees the reason (%s)", async (cause, status) => {
+		const { env } = makeEnv();
+		storeMock.getValidAccessToken.mockRejectedValue(new Error(cause));
+
+		const err = await getValidAccessToken(env).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ToolError);
+		expect(err).toMatchObject({ status, userMessage: expect.stringMatching(/reconnect|Retry/) });
 	});
 
 	it("reports 'never connected' when no marker exists", async () => {

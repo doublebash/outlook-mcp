@@ -40,7 +40,20 @@ type GraphInit = {
 	headers?: Record<string, string>;
 };
 
+// Last line of defence for every Graph call. Callers encode ids and paths
+// (encodeId, encodeOneDrivePath); this catches one that forgot, because URL
+// parsing silently resolves `..` and would send the request to a different
+// resource than the one the tool names.
+export function assertSafeGraphPath(path: string): void {
+	const pathname = path.split("?", 1)[0] ?? "";
+	const climbs = pathname.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
+	if (climbs || /[\\\t\r\n]/.test(pathname) || path.includes("#")) {
+		throw ToolError.validation("invalid id or path", `Unsafe Graph path: ${path.slice(0, 256)}`);
+	}
+}
+
 async function graphFetch(env: Env, init: GraphInit): Promise<unknown> {
+	assertSafeGraphPath(init.path);
 	const token = await getValidAccessToken(env);
 	const client = createUpstreamClient({
 		upstreamName: "Graph",
@@ -190,6 +203,7 @@ async function rawGraphError(response: Response): Promise<ToolError> {
 // fetch directly here. Caller is responsible for consuming the body.
 
 export async function graphRequestRaw(env: Env, path: string): Promise<Response> {
+	assertSafeGraphPath(path);
 	const token = await getValidAccessToken(env);
 	const url = `${GRAPH_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 	const response = await fetch(url, {
@@ -213,6 +227,7 @@ export async function graphPutBinary(
 	body: ArrayBuffer | Uint8Array,
 	contentType: string,
 ): Promise<unknown> {
+	assertSafeGraphPath(path);
 	const token = await getValidAccessToken(env);
 	const url = `${GRAPH_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 	const response = await fetch(url, {
@@ -238,6 +253,7 @@ export async function graphPostAccepted(
 	path: string,
 	body: unknown,
 ): Promise<{ status: number; location: string | null }> {
+	assertSafeGraphPath(path);
 	const token = await getValidAccessToken(env);
 	const url = `${GRAPH_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 	const response = await fetch(url, {

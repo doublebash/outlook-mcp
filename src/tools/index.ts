@@ -1,6 +1,7 @@
 import { ToolError } from "@bashco/mcp-toolkit";
 import type { Env } from "../types.js";
 import { attachmentTools } from "./attachments.js";
+import { annotationsFor, markUntrusted, UNTRUSTED_NOTE, UNTRUSTED_TOOLS } from "./safety.js";
 import { calendarTools } from "./calendar.js";
 import { contactsTools } from "./contacts.js";
 import { emailTools } from "./email.js";
@@ -21,7 +22,15 @@ const ALL_TOOL_BUNDLES = [
 ] as const;
 
 // Concatenate every per-domain bundle's tool definitions into one array.
-export const toolDefinitions = ALL_TOOL_BUNDLES.flatMap((b) => b.toolDefinitions);
+// Safety labels and the untrusted-content note are added here so no domain file
+// can forget them.
+export const toolDefinitions = ALL_TOOL_BUNDLES.flatMap((b) => b.toolDefinitions).map((def) => ({
+	...def,
+	description: UNTRUSTED_TOOLS.has(def.name)
+		? `${def.description} ${UNTRUSTED_NOTE}`
+		: def.description,
+	annotations: annotationsFor(def.name),
+}));
 
 // Build a name -> dispatch function map for O(1) lookup.
 const dispatchByName = new Map<string, (env: Env, args: unknown) => Promise<unknown>>();
@@ -38,5 +47,5 @@ export async function dispatchToolCall(
 ): Promise<unknown> {
 	const dispatch = dispatchByName.get(name);
 	if (!dispatch) throw ToolError.validation(`unknown tool: ${name}`);
-	return dispatch(env, args);
+	return markUntrusted(name, await dispatch(env, args));
 }

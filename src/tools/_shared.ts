@@ -1,3 +1,4 @@
+import { ToolError } from "@bashco/mcp-toolkit";
 import { z } from "zod";
 
 // ── Shared tool descriptions ──────────────────────────────────────────────────
@@ -86,13 +87,31 @@ export function escapeOdataString(s: string): string {
 	return s.replace(/'/g, "''");
 }
 
+// Encode one id for use as a single segment of a Graph path. Ids come from the
+// model, which may be repeating text from an untrusted email, so an id must
+// never be able to add segments, a query or a fragment: `../drive/root:/Clients`
+// passed to delete_email would otherwise delete a OneDrive folder.
+//
+// `.` and `..` segments are refused as well as encoded: a bare `..` survives
+// encodeURIComponent, and `..%2F` is only safe if nothing upstream decodes it.
+// `=` is kept literal: it is legal in a path, and Graph ids commonly end with it.
+export function encodeId(id: string): string {
+	if (id.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
+		throw ToolError.validation("invalid id");
+	}
+	return encodeURIComponent(id).replace(/%3D/g, "=");
+}
+
 // Encode a folder/file path for the OneDrive `/me/drive/root:/<path>:/...`
 // template. Each segment is URI-encoded individually so slashes stay
-// path-separators and special chars don't bleed through.
+// path-separators and special chars don't bleed through. `.` and `..` segments
+// are refused: they survive encoding and would climb out of the drive.
 export function encodeOneDrivePath(path: string): string {
-	return path
-		.split("/")
-		.filter((seg) => seg.length > 0)
+	const segments = path.split("/").filter((seg) => seg.length > 0);
+	if (segments.some((seg) => seg === "." || seg === "..")) {
+		throw ToolError.validation('OneDrive paths can\'t contain "." or ".." segments');
+	}
+	return segments
 		.map((seg) => encodeURIComponent(seg))
 		.join("/");
 }

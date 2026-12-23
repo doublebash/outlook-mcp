@@ -9,6 +9,7 @@ import {
 } from "../graph.js";
 import { sanitizeTaskList, sanitizeTaskLists } from "../sanitize.js";
 import type { Env } from "../types.js";
+import { encodeId } from "./_shared.js";
 
 const taskListIdSchema = z.string().min(1).max(512);
 
@@ -73,7 +74,7 @@ async function resolveTaskListId(env: Env, listId: string | undefined): Promise<
 	const fallback = lists[0];
 	if (def) return def.id;
 	if (fallback) return fallback.id;
-	throw new Error("No To Do lists found on this account.");
+	throw ToolError.notFound("To Do list", "none on this account");
 }
 
 // Graph's taskStatus enum also carries `waitingOnOthers` and `deferred`, which
@@ -93,7 +94,7 @@ export async function listTasksImpl(
 	},
 ): Promise<unknown> {
 	const listId = await resolveTaskListId(env, args.list_id);
-	const tasks = await collectPages(env, `/me/todo/lists/${listId}/tasks`);
+	const tasks = await collectPages(env, `/me/todo/lists/${encodeId(listId)}/tasks`);
 	return sanitizeTaskList(selectTasksByStatus(tasks, args.status), listId);
 }
 
@@ -117,7 +118,7 @@ export async function createTaskImpl(
 	if (args.due_date) task.dueDateTime = { dateTime: args.due_date, timeZone: "UTC" };
 	if (args.body) task.body = { content: args.body, contentType: "text" };
 
-	const data = await graphPost(env, `/me/todo/lists/${listId}/tasks`, task);
+	const data = await graphPost(env, `/me/todo/lists/${encodeId(listId)}/tasks`, task);
 	return { success: true, message: "Task created.", task: data };
 }
 
@@ -236,14 +237,14 @@ async function resolveOneTask(
 ): Promise<{ hit: TaskHit } | { ambiguous: TaskHit[]; message: string }> {
 	const lists = await resolveSearchLists(env, args.list_id);
 	if (lists.length === 0) {
-		throw new Error("No To Do lists found on this account.");
+		throw ToolError.notFound("To Do list", "none on this account");
 	}
 
 	const perList = await Promise.all(
 		lists.map(async (list) => {
 			const tasks = (await collectPages(
 				env,
-				`/me/todo/lists/${list.id}/tasks`,
+				`/me/todo/lists/${encodeId(list.id)}/tasks`,
 			)) as RawTaskRow[];
 			return matchTasks(tasks, list, args);
 		}),
@@ -299,7 +300,7 @@ export async function completeTaskImpl(env: Env, args: TaskQuery): Promise<unkno
 
 	const updated = await graphPatch(
 		env,
-		`/me/todo/lists/${hit.list_id}/tasks/${hit.id}`,
+		`/me/todo/lists/${encodeId(hit.list_id)}/tasks/${encodeId(hit.id)}`,
 		{ status: "completed" },
 	);
 
@@ -370,7 +371,7 @@ export async function deleteTaskImpl(env: Env, args: TaskQuery): Promise<unknown
 	}
 
 	const hit = resolved.hit;
-	await graphDelete(env, `/me/todo/lists/${hit.list_id}/tasks/${hit.id}`);
+	await graphDelete(env, `/me/todo/lists/${encodeId(hit.list_id)}/tasks/${encodeId(hit.id)}`);
 
 	return {
 		success: true,
@@ -421,6 +422,9 @@ export async function deleteTaskListImpl(
 
 	const list = matches[0] as RawListRow;
 
+	const listId = list.id;
+	if (!listId) throw ToolError.notFound("To Do list", list.displayName ?? "unknown");
+
 	// Graph refuses this anyway; saying so plainly beats surfacing its error.
 	if (list.wellknownListName === "defaultList") {
 		throw ToolError.validation(
@@ -433,7 +437,7 @@ export async function deleteTaskListImpl(
 	// mean — `force` is the "yes, and its contents too".
 	const tasks = (await collectPages(
 		env,
-		`/me/todo/lists/${list.id}/tasks`,
+		`/me/todo/lists/${encodeId(listId)}/tasks`,
 	)) as RawTaskRow[];
 	const open = tasks.filter((t) => t.status !== "completed").length;
 
@@ -448,7 +452,7 @@ export async function deleteTaskListImpl(
 		};
 	}
 
-	await graphDelete(env, `/me/todo/lists/${list.id}`);
+	await graphDelete(env, `/me/todo/lists/${encodeId(listId)}`);
 
 	return {
 		success: true,

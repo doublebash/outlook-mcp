@@ -3,7 +3,7 @@ import { z } from "zod";
 import { graphGet, graphGetNextLink, graphRequestRaw } from "../graph.js";
 import { parseVtt } from "../transcript-helpers.js";
 import type { Env } from "../types.js";
-import { auditLog, escapeOdataString } from "./_shared.js";
+import { auditLog, encodeId, escapeOdataString } from "./_shared.js";
 
 // Three sources of truth for which meeting to query. Exactly one must be provided.
 //
@@ -120,7 +120,7 @@ async function resolveJoinUrl(env: Env, ref: MeetingRef): Promise<string> {
 
 	// `body`, not `bodyPreview`: this is a single event, so the full message
 	// costs one payload and is the only source that survives a long agenda.
-	const event = (await graphGet(env, `/me/events/${ref.calendar_event_id}`, {
+	const event = (await graphGet(env, `/me/events/${encodeId(ref.calendar_event_id)}`, {
 		$select: "isOnlineMeeting,onlineMeetingUrl,onlineMeeting,body",
 	})) as GraphEventOnlineMeeting;
 
@@ -231,7 +231,7 @@ function pickOnlineMeeting(m: GraphOnlineMeeting): Record<string, unknown> {
 
 async function findOnlineMeetingImpl(env: Env, args: MeetingRef): Promise<unknown> {
 	const meetingId = await resolveMeetingId(env, args);
-	const meeting = (await graphGet(env, `/me/onlineMeetings/${meetingId}`, {
+	const meeting = (await graphGet(env, `/me/onlineMeetings/${encodeId(meetingId)}`, {
 		$select: "id,subject,startDateTime,endDateTime,joinWebUrl,creationDateTime",
 	})) as GraphOnlineMeeting;
 
@@ -243,7 +243,7 @@ async function listMeetingRecordingsImpl(env: Env, args: MeetingRef): Promise<un
 	const meetingId = await resolveMeetingId(env, args);
 	const data = (await graphGet(
 		env,
-		`/me/onlineMeetings/${meetingId}/recordings`,
+		`/me/onlineMeetings/${encodeId(meetingId)}/recordings`,
 	)) as { value: GraphRecording[] };
 
 	auditLog("meeting_recordings_listed", {
@@ -262,7 +262,7 @@ async function listMeetingTranscriptsImpl(env: Env, args: MeetingRef): Promise<u
 	const meetingId = await resolveMeetingId(env, args);
 	const data = (await graphGet(
 		env,
-		`/me/onlineMeetings/${meetingId}/transcripts`,
+		`/me/onlineMeetings/${encodeId(meetingId)}/transcripts`,
 	)) as { value: GraphTranscript[] };
 
 	auditLog("meeting_transcripts_listed", {
@@ -291,7 +291,7 @@ async function getTranscriptContentImpl(
 	// {cues:[{start,end,speaker,text}]} shape.
 	const response = await graphRequestRaw(
 		env,
-		`/me/onlineMeetings/${meetingId}/transcripts/${args.transcript_id}/content?$format=text/vtt`,
+		`/me/onlineMeetings/${encodeId(meetingId)}/transcripts/${encodeId(args.transcript_id)}/content?$format=text/vtt`,
 	);
 	const vtt = await response.text();
 
@@ -491,7 +491,7 @@ export async function listRecentMeetingRecordingsImpl(
 		bodyFetched.map(async (event) => {
 			const eventId = event.id as string;
 			try {
-				const full = (await graphGet(env, `/me/events/${eventId}`, {
+				const full = (await graphGet(env, `/me/events/${encodeId(eventId)}`, {
 					$select: "body",
 				})) as { body?: { content?: string } };
 				const joinUrl = extractJoinUrlFromBody(full.body?.content);
@@ -518,11 +518,11 @@ export async function listRecentMeetingRecordingsImpl(
 				const [recordingsResp, transcriptsResp] = await Promise.all([
 					graphGet(
 						env,
-						`/me/onlineMeetings/${meetingId}/recordings`,
+						`/me/onlineMeetings/${encodeId(meetingId)}/recordings`,
 					) as Promise<{ value: GraphRecording[] }>,
 					graphGet(
 						env,
-						`/me/onlineMeetings/${meetingId}/transcripts`,
+						`/me/onlineMeetings/${encodeId(meetingId)}/transcripts`,
 					) as Promise<{ value: GraphTranscript[] }>,
 				]);
 

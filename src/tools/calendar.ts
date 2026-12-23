@@ -9,6 +9,7 @@ import type { Env } from "../types.js";
 import {
 	BODY_TYPE_DESC,
 	auditLog,
+	encodeId,
 	escapeOdataString,
 	recurrenceSchema,
 } from "./_shared.js";
@@ -222,7 +223,7 @@ export async function updateCalendarEventImpl(
 		);
 	}
 
-	await graphPatch(env, `/me/events/${args.id}`, updates);
+	await graphPatch(env, `/me/events/${encodeId(args.id)}`, updates);
 	const result: Record<string, unknown> = { success: true, message: "Event updated." };
 	if (notes.length > 0) result.notes = notes;
 	return result;
@@ -232,7 +233,7 @@ async function deleteCalendarEventImpl(
 	env: Env,
 	args: { id: string },
 ): Promise<unknown> {
-	await graphDelete(env, `/me/events/${args.id}`);
+	await graphDelete(env, `/me/events/${encodeId(args.id)}`);
 	return { success: true, message: "Event deleted." };
 }
 
@@ -241,7 +242,7 @@ async function cancelCalendarEventImpl(
 	args: { id: string; comment?: string },
 ): Promise<unknown> {
 	const body = args.comment ? { comment: args.comment } : {};
-	await graphPost(env, `/me/events/${args.id}/cancel`, body);
+	await graphPost(env, `/me/events/${encodeId(args.id)}/cancel`, body);
 	auditLog("event_cancelled", { event_id: args.id, has_comment: !!args.comment });
 	return { success: true, message: "Event cancelled and attendees notified." };
 }
@@ -267,7 +268,7 @@ async function respondToEventImpl(
 	};
 	if (args.comment) body.comment = args.comment;
 
-	await graphPost(env, `/me/events/${args.id}/${endpoint}`, body);
+	await graphPost(env, `/me/events/${encodeId(args.id)}/${endpoint}`, body);
 
 	auditLog("event_response", {
 		event_id: args.id,
@@ -282,7 +283,7 @@ async function listEventOccurrencesImpl(
 	args: { series_id: string; start_date: string; end_date: string; count?: number },
 ): Promise<unknown> {
 	const count = args.count ?? 50;
-	const data = (await graphGet(env, `/me/events/${args.series_id}/instances`, {
+	const data = (await graphGet(env, `/me/events/${encodeId(args.series_id)}/instances`, {
 		startDateTime: normaliseStartDate(args.start_date),
 		endDateTime: normaliseEndDate(args.end_date),
 		$select: EVENT_SELECT,

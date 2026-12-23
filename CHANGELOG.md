@@ -21,8 +21,26 @@ together, commits, and tags. Add to Unreleased as you go.
 - Update `@bashco/mcp-toolkit` to 1.4.1. Stored Microsoft tokens are kept when
   they can't be decrypted, so restoring the previous approval code brings the
   connection back.
+- `share_file` links are organisation-only and expire after 30 days by default.
+  Pass `scope: "anonymous"` for people outside the organisation, and
+  `expires_in_days` (1-365) for another lifetime. The result now includes
+  `expires_at`.
+- Every tool now carries MCP annotations (read-only, destructive, open-world).
+- Results containing other people's text are marked as untrusted content.
+
+### Security
+
+- Ids and OneDrive paths are encoded, and `.`/`..` segments are refused, before
+  they are used in a Microsoft Graph address.
+- Update `hono` and `zod` to versions without known advisories.
 
 ### Fixed
+
+- Attachments are resolved and validated before a draft is created or changed.
+  `update_draft` uploads the new attachments before removing the old ones, and a
+  draft that can't be prepared is removed instead of being left in Drafts.
+- Microsoft sign-in problems now reach the user with reconnect instructions,
+  instead of "tool execution failed".
 
 - A timeout or unusable reply while renewing the Microsoft sign-in is reported as
   temporary, instead of as a changed approval code.

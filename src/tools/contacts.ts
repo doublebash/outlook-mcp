@@ -3,7 +3,7 @@ import { z } from "zod";
 import { graphGet, graphPatch, graphPost } from "../graph.js";
 import { sanitizeContactList } from "../sanitize.js";
 import type { Env } from "../types.js";
-import { escapeOdataString } from "./_shared.js";
+import { encodeId, escapeOdataString } from "./_shared.js";
 
 export async function listContactsImpl(
 	env: Env,
@@ -71,7 +71,7 @@ async function resolveDisplayName(
 	firstName: string | undefined,
 	lastName: string | undefined,
 ): Promise<string | undefined> {
-	const current = (await graphGet(env, `/me/contacts/${id}`, {
+	const current = (await graphGet(env, `/me/contacts/${encodeId(id)}`, {
 		$select: "givenName,surname",
 	})) as { givenName?: string | null; surname?: string | null };
 
@@ -135,7 +135,7 @@ export async function updateContactImpl(
 		);
 	}
 
-	const data = await graphPatch(env, `/me/contacts/${args.id}`, updates);
+	const data = await graphPatch(env, `/me/contacts/${encodeId(args.id)}`, updates);
 	const [contact] = sanitizeContactList([data]);
 	const result: Record<string, unknown> = {
 		success: true,

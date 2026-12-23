@@ -1,4 +1,4 @@
-import { createProxiedOAuthStore, type ProxiedOAuthStore } from "@bashco/mcp-toolkit";
+import { ToolError, createProxiedOAuthStore, type ProxiedOAuthStore } from "@bashco/mcp-toolkit";
 import type { Env, OutlookTokenData } from "./types.js";
 
 const TOKENS_KEY = "oauth_tokens";
@@ -99,6 +99,17 @@ async function readConnectionMarker(env: Env): Promise<ConnectionMarker | null> 
 	}
 }
 
+// These must be ToolErrors. The MCP router shows any other error to the user as
+// just "tool execution failed" and keeps the explanation in the logs.
+function authError(userMessage: string, status: number, cause: string): ToolError {
+	return new ToolError({
+		userMessage,
+		internalMessage: `${userMessage} [${cause}]`,
+		status,
+		upstreamName: "Microsoft",
+	});
+}
+
 export async function getValidAccessToken(env: Env): Promise<string> {
 	try {
 		return await makeStore(env).getValidAccessToken();
@@ -110,24 +121,28 @@ export async function getValidAccessToken(env: Env): Promise<string> {
 		// it, and the status is worth surfacing.
 		const refreshFailed = /token refresh failed: (\d+)/.exec(internal);
 		if (refreshFailed) {
-			throw new Error(
+			throw authError(
 				`Microsoft rejected the token refresh (HTTP ${refreshFailed[1]}). ` +
 					"Visit /oauth/start to reconnect Outlook.",
+				401,
+				internal,
 			);
 		}
 
 		// Transient: another request held the refresh lock. Not an auth problem;
 		// retrying usually succeeds.
 		if (internal.includes("could not acquire lock")) {
-			throw new Error(
+			throw authError(
 				"Outlook token refresh is busy (another request holds the refresh lock). Retry shortly.",
+				503,
+				internal,
 			);
 		}
 
 		// Any other renewal failure (Microsoft unreachable, timed out, or sent an
 		// unusable reply). The tokens are fine, so don't send anyone to reconnect.
 		if (internal.startsWith("token refresh:")) {
-			throw new Error("Outlook could not renew its Microsoft sign-in. Retry shortly.");
+			throw authError("Outlook could not renew its Microsoft sign-in. Retry shortly.", 503, internal);
 		}
 
 		// No tokens. Distinguish "never connected" from "tokens stopped
@@ -135,15 +150,17 @@ export async function getValidAccessToken(env: Env): Promise<string> {
 		// completely different fixes.
 		const marker = await readConnectionMarker(env);
 		if (marker) {
-			throw new Error(
+			throw authError(
 				`Outlook was connected on ${marker.connected_at} (namespace ${marker.namespace}) ` +
 					"but the stored tokens could no longer be decrypted. " +
 					"This means MCP_APPROVAL_CODE changed, or the at-rest encryption changed underneath it. " +
 					"Restore the previous code, or visit /oauth/start to reconnect Outlook.",
+				401,
+				internal,
 			);
 		}
 
-		throw new Error("Not authenticated. Visit /oauth/start to reconnect Outlook.");
+		throw authError("Not authenticated. Visit /oauth/start to reconnect Outlook.", 401, internal);
 	}
 }
 

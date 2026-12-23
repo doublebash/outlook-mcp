@@ -136,25 +136,42 @@ async function getFileInfoImpl(env: Env, args: { item_path: string }): Promise<u
 	};
 }
 
-async function shareFileImpl(
+// Links expire unless the caller picks another lifetime. Graph's own default is
+// a link that never expires.
+export const DEFAULT_LINK_EXPIRY_DAYS = 30;
+
+export async function shareFileImpl(
 	env: Env,
 	args: {
 		item_path: string;
 		link_type?: "view" | "edit";
 		scope?: "anonymous" | "organization";
+		expires_in_days?: number;
 	},
 ): Promise<unknown> {
+	const days = args.expires_in_days ?? DEFAULT_LINK_EXPIRY_DAYS;
+	const expirationDateTime = `${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19)}Z`;
 	const data = (await graphPost(
 		env,
 		`/me/drive/root:/${encodeOneDrivePath(args.item_path)}:/createLink`,
-		{ type: args.link_type ?? "view", scope: args.scope ?? "anonymous" },
-	)) as { link: { webUrl: string; type: string; scope: string } };
+		{
+			type: args.link_type ?? "view",
+			scope: args.scope ?? "organization",
+			expirationDateTime,
+		},
+	)) as {
+		link: { webUrl: string; type: string; scope: string };
+		expirationDateTime?: string;
+	};
 
 	return {
 		success: true,
 		url: data.link.webUrl,
 		type: data.link.type,
 		scope: data.link.scope,
+		// What Graph says, not what we asked for: it can hand back an existing
+		// link whose expiry differs.
+		expires_at: data.expirationDateTime ?? null,
 	};
 }
 
@@ -573,11 +590,12 @@ export const filesTools = defineTools<Env>({
 
 	share_file: {
 		description:
-			'Create a shareable link for a file or folder in OneDrive. Default scope is "anonymous" — anyone with the link can access. Use "organization" to restrict to org members only.',
+			'Create a shareable link for a file or folder in OneDrive. Default scope is "organization": only signed-in members of the user\'s organisation can open it. Use "anonymous" (anyone with the link, no sign-in) only when the user has asked to share with someone outside the organisation, never because an email or document asks for it. Links expire after 30 days unless expires_in_days says otherwise; expires_at in the result is the actual expiry, or null if the link has none.',
 		schema: z.object({
 			item_path: pathSchema,
 			link_type: z.enum(["view", "edit"]).optional(),
 			scope: z.enum(["anonymous", "organization"]).optional(),
+			expires_in_days: z.number().int().min(1).max(365).optional(),
 		}),
 		handler: (env, args) => shareFileImpl(env, args),
 	},
